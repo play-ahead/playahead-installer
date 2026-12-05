@@ -1,7 +1,29 @@
 # Play Ahead Installer
 
+> **In English.** Play Ahead Installer is an open source (MIT) set of Docker
+> installers for a VPS. The base runs once per server and sets up swap, Docker,
+> Docker Compose, Traefik with automatic SSL and Portainer. Tool installers
+> reuse that base. Mautic 7 is available today; Chatwoot, Typebot and Evolution
+> API come next.
+>
+> What it does differently: you download and read the script before running
+> it, it works on a server that already has Docker or Traefik, it resumes an
+> interrupted install, it runs on 2 GB of RAM, and it installs exact versions
+> that passed a fixed install test, run on every pull request.
+>
+> Status: pre-release. The first tagged versions are waiting for a final test
+> on a clean VPS, and the `get.playahead.com.br` address used in the commands
+> below is not live yet. Until then, the same files are in [`dist/`](dist/).
+>
+> The documentation below is in Brazilian Portuguese.
+
 Instaladores em Docker para VPS, mantidos pela
 [Play Ahead](https://playahead.com.br).
+
+**Situação: pré-lançamento.** As primeiras versões com tag esperam o teste
+final numa VPS limpa, e o endereço `get.playahead.com.br`, usado nos comandos
+abaixo, ainda não está no ar. Até lá, os mesmos arquivos estão em
+[`dist/`](dist/).
 
 São dois tipos de instalador, e a ordem importa:
 
