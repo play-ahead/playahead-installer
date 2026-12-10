@@ -164,18 +164,61 @@ checks_root() {
 # Arquitetura
 # ------------------------------------------------------------
 
+# ARM de 64 bits entrou na 0.1.1, para a VPS Ampere grátis da Oracle
+# Cloud. Conferido no Docker Hub em 2026-12-10: as quatro imagens
+# fixadas (Traefik, Portainer, MariaDB e Mautic) publicam arm64, e o
+# repositório do Docker para Ubuntu também. Nada mais no instalador
+# depende da arquitetura: o repositório do apt sai do
+# `dpkg --print-architecture`, e o Docker escolhe a imagem certa.
+#
+# O aviso fica até uma instalação ARM passar de ponta a ponta. ARM de
+# 32 bits continua de fora: o MariaDB e o Mautic não publicam imagem
+# para ele.
 checks_arquitetura() {
 	local arq
 	arq="$(uname -m)"
 
-	if [[ "$arq" != "x86_64" ]]; then
-		ui_fatal \
-			"Arquitetura ${arq} não é suportada." \
-			"O instalador foi testado apenas em x86_64 (amd64)." \
-			"VPS ARM, como as instâncias Ampere, ficam de fora por ora."
-	fi
+	case "$arq" in
+		x86_64)
+			ui_ok "Arquitetura x86_64"
+			;;
+		aarch64 | arm64)
+			ui_ok "Arquitetura ${arq} (ARM de 64 bits)"
+			ui_aviso "O suporte a ARM é novo e ainda não passou pelo teste completo."
+			ui_detalhe "Se algo travar, anote a etapa e a mensagem da tela e avise"
+			ui_detalhe "a Play Ahead: é assim que ele fica testado."
+			;;
+		*)
+			ui_fatal \
+				"Arquitetura ${arq} não é suportada." \
+				"O instalador roda em x86_64 (amd64) e em ARM de 64 bits" \
+				"(aarch64). As imagens do Mautic e do MariaDB não existem" \
+				"para outras arquiteturas."
+			;;
+	esac
+}
 
-	ui_ok "Arquitetura x86_64"
+# ------------------------------------------------------------
+# Oracle Cloud
+# ------------------------------------------------------------
+
+# checks_oracle
+#
+# Verdadeiro numa VPS da Oracle Cloud. É o mesmo sinal que o
+# cloud-init usa para reconhecer a Oracle: a etiqueta do chassi,
+# lida em /sys sem precisar de pacote nenhum. Como segunda prova,
+# a cadeia InstanceServices, que só o firewall que vem nas imagens
+# Ubuntu da Oracle tem.
+#
+# A Oracle importa por dois motivos, os dois sobre as portas 80 e
+# 443: a lista de segurança da rede, no painel, vem fechada, e a
+# imagem Ubuntu dela traz um firewall que recusa tudo que não é SSH.
+checks_oracle() {
+	local etiqueta=""
+	etiqueta="$(cat /sys/class/dmi/id/chassis_asset_tag 2>/dev/null)" || true
+	[[ "$etiqueta" == "OracleCloud.com" ]] && return 0
+
+	grep -qs -- 'InstanceServices' /etc/iptables/rules.v4
 }
 
 # ------------------------------------------------------------
@@ -404,6 +447,62 @@ checks_ip_privado() {
 		169.254.*) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# checks_atras_de_nat
+#
+# Verdadeiro quando o IP com que esta máquina sai para a internet é
+# privado, ou seja, o IP público não está em nenhuma placa de rede
+# dela. É o caso da Oracle Cloud, e também o da máquina do GitHub
+# que roda o teste fixo.
+checks_atras_de_nat() {
+	local ip
+	ip="$(ip -4 route get 1.1.1.1 2>/dev/null |
+		awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')" || true
+
+	[[ -z "$ip" ]] || checks_ip_privado "$ip"
+}
+
+# checks_alvo_local <dominio>
+#
+# Para onde as conferências do fim mandam o pedido ao próprio
+# domínio: o próprio domínio, ou 127.0.0.1 quando a máquina está
+# atrás de NAT.
+#
+# Numa VPS com o IP público na placa de rede, como as da
+# DigitalOcean, o pedido ao próprio domínio já não sai da máquina
+# (`ip route get` dá `local`). Atrás de NAT ele sairia pela internet
+# e teria de voltar pela mesma VPS, e não foi confirmado que a Oracle
+# faz essa volta. Sem ela, toda instalação na Oracle terminaria com
+# um falso "o domínio não abre". Mandar para 127.0.0.1 mantém a
+# conferência igual à da DigitalOcean: o Traefik roteia pelo nome do
+# domínio, e o certificado é conferido contra ele.
+checks_alvo_local() {
+	if checks_atras_de_nat; then
+		printf '127.0.0.1\n'
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+# checks_curl_daqui <dominio> [argumentos do curl...]
+#
+# curl ao próprio domínio, com o pedido indo para checks_alvo_local.
+# O --resolve troca só o endereço: o nome que vai no pedido e no
+# certificado continua sendo o domínio.
+checks_curl_daqui() {
+	local dominio="$1"
+	shift
+
+	local alvo
+	alvo="$(checks_alvo_local "$dominio")"
+
+	local -a resolver=()
+	if [[ "$alvo" != "$dominio" ]]; then
+		resolver=(--resolve "${dominio}:443:${alvo}" --resolve "${dominio}:80:${alvo}")
+	fi
+
+	curl "${resolver[@]}" "$@"
 }
 
 # ------------------------------------------------------------

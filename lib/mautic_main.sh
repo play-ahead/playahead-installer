@@ -31,7 +31,7 @@
 # sinal de que não é um artefato publicado.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
+PA_VERSAO="0.1.1"
 PA_BUILD="desenvolvimento"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 

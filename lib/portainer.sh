@@ -377,7 +377,7 @@ portainer_verificar_roteamento() {
 
 	for _tentativa in $(seq 1 12); do
 		medida="$(
-			curl -skL --max-redirs 10 --max-time 15 -o /dev/null \
+			checks_curl_daqui "$dominio" -skL --max-redirs 10 --max-time 15 -o /dev/null \
 				-w '%{http_code}|%{url_effective}' \
 				"https://${dominio}/" 2>/dev/null
 		)" || true

@@ -43,7 +43,7 @@
 # versiona por conta própria, e a tag leva o prefixo do nome.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
+PA_VERSAO="0.1.1"
 PA_BUILD="desenvolvimento"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 PA_FERRAMENTA="Base: Docker, Traefik e Portainer"
@@ -451,7 +451,20 @@ base_confirmar() {
 		itens+=("Portainer" "não instalar" informado)
 	fi
 
+	if [[ "$PA_ORACLE" -eq 1 ]]; then
+		if oracle_firewall_precisa; then
+			itens+=("Firewall do Ubuntu" "liberar só as portas 80 e 443" detectado)
+		else
+			itens+=("Firewall do Ubuntu" "80 e 443 já liberadas" detectado)
+		fi
+		itens+=("Painel da Oracle" "abrir 80 e 443, logo abaixo" detectado)
+	fi
+
 	ui_resumo "Confira antes de começar" "${itens[@]}"
+
+	# Fica entre o resumo e a pergunta, para estar na tela na hora de
+	# responder: sem a lista de segurança aberta, o SSL não sai.
+	oracle_passo_a_passo
 	ui_confirmar_resumo
 }
 
@@ -464,6 +477,7 @@ base_instalar() {
 	ui_etapa "Preparando a máquina"
 
 	sistema_criar_swap "$PA_NO_SWAP"
+	oracle_liberar_portas
 	docker_garantir
 
 	if [[ "$PA_TEM_TRAEFIK" -eq 1 ]]; then
@@ -494,6 +508,10 @@ base_bloco_final() {
 	fi
 
 	portainer_bloco_final
+
+	# Repetido aqui porque o de antes já rolou para fora da tela, e
+	# é a causa mais provável de o SSL não sair na Oracle.
+	oracle_passo_a_passo
 
 	ui_vazio
 	if [[ "${PA_PELO_MENU:-0}" == "1" ]]; then
@@ -545,6 +563,7 @@ main() {
 
 	checks_sistema
 	base_detectar
+	oracle_detectar
 	base_perguntar
 	base_validar
 	base_confirmar

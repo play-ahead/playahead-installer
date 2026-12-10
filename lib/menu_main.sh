@@ -45,7 +45,7 @@
 # carrega dentro, que chega pelo menu_registrar.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
+PA_VERSAO="0.1.1"
 PA_BUILD="desenvolvimento"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 PA_FERRAMENTA="Menu de instaladores"

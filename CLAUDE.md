@@ -461,7 +461,8 @@ projeto. Cada falha silenciosa aqui vira comentário de "não funcionou" no víd
 - Portas 80 e 443 livres (cenários 1 e 1.5). No cenário 2 essa checagem é
   pulada: o Traefik ocupa as duas legitimamente.
 
-- Arquitetura x86_64.
+- Arquitetura x86_64 ou ARM de 64 bits (`aarch64`, desde a 0.1.1, com
+  aviso de suporte novo). Ver "ARM e Oracle Cloud".
 
 - **O domínio informado resolve para o IP público desta máquina.**
   Esta é a checagem que mais economiza suporte. Se o DNS aponta para outro
@@ -520,6 +521,76 @@ ele existe, e quem visita pelo IPv6 cai no outro servidor.
   (`%eth0`) e a borda da faixa `/29` do Cloudflare.
 - Mautic: `checks_dns_aaaa ... fatal`, depois de o A passar, e para. Portainer:
   `... aviso` em `base_validar`, e segue. `--skip-dns-check` desliga os dois.
+
+## ARM e Oracle Cloud (0.1.1)
+
+Feito em 2026-12-10, num ramo próprio (`claude/suporte-arm-oracle-80b66c`),
+para a Bruna instalar a base e o Mautic na VPS ARM grátis da Oracle (Ampere,
+2 núcleos, 12 GB), a mesma onde roda o agente de edição de vídeo. As versões
+das imagens não mudaram, e por isso nada disto fere o congelamento até as
+tags `base-v0.1.0` e `mautic7-v0.1.0`: o `PA_VERSAO` dos três passou a
+`0.1.1`, e o ramo só entra no `main` depois das tags.
+
+**ARM.** `checks_arquitetura` aceita `aarch64` (e `arm64`) com um aviso de
+suporte novo, sem pergunta. Conferido no Docker Hub em 2026-12-10: Traefik
+v3.7.19, Portainer 2.45.3, MariaDB 10.11.19 e Mautic 7.2.2-apache publicam
+arm64. Nada mais no código dependia da arquitetura: o repositório do Docker
+já usava `dpkg --print-architecture`, e não há binário baixado na VPS. O
+ShellCheck do workflow é baixado para x86_64, mas roda na máquina do GitHub.
+Risco conhecido: com `--versao=mais-nova`, uma tag do Mautic sem arm64
+falharia no download das imagens, antes de criar qualquer container.
+
+**Oracle: o firewall do Ubuntu.** A imagem Ubuntu da Oracle traz regras de
+iptables em `/etc/iptables/rules.v4`, carregadas pelo `netfilter-persistent`,
+que recusam tudo que não é SSH. `lib/oracle.sh`, só na base, reconhece a
+Oracle (`checks_oracle`: a etiqueta `OracleCloud.com` do chassi, a mesma que
+o cloud-init usa, ou a cadeia `InstanceServices` no arquivo) e acrescenta
+duas regras, 80 e 443, antes do primeiro REJECT da cadeia INPUT, no arquivo
+e na tabela em uso. O arquivo novo passa pelo `iptables-restore --test`
+antes de substituir o antigo, a cópia de antes fica como
+`rules.v4.antes-playahead`, e rodar de novo não duplica nada.
+
+- **Não usa `netfilter-persistent save`.** Ele grava a tabela inteira, com as
+  regras do Docker e o IP de cada container, que voltariam velhas no boot.
+- **A cadeia FORWARD não é tocada.** As portas publicadas pelo Docker passam
+  por ela, e não pela INPUT, e o Docker põe as regras dele na frente do
+  REJECT da Oracle. Então a mudança na INPUT não é o que destrava o Traefik;
+  ela foi feita porque é o que a Oracle documenta, não depende da ordem de
+  subida e deixa o firewall dizendo o que está aberto. Não medido numa VPS.
+
+**Oracle: a lista de segurança do painel.** Fica fora da VPS, e daqui de
+dentro não dá para abrir nem ver. A base mostra o passo a passo entre a tela
+"Confira antes de começar" e o "Posso começar?", com duas linhas a mais no
+resumo, e repete no bloco final. Sem pergunta nova. No `mautic7.sh`, a
+falha de certificado ganha uma linha apontando a lista de segurança.
+
+**As conferências do fim vão para esta máquina quando ela está atrás de
+NAT.** Na Oracle o IP público não está na placa de rede, e um pedido ao
+próprio domínio sairia pela internet e teria de voltar pela mesma VPS. Não
+foi confirmado que a Oracle faz essa volta. `checks_curl_daqui` manda o
+pedido para 127.0.0.1 por `--resolve` quando o IP de saída é privado, o que
+deixa a conferência igual à da DigitalOcean, onde o pedido já não saía da
+máquina. O nome no pedido e no certificado continua sendo o domínio. Vale
+para a conferência do Mautic, a do Portainer, a do cookie e a do
+certificado.
+
+**VPS dividida com a edição de vídeo.** Com 12 GB a base não cria swap. O
+Docker já presente é reaproveitado. O painel do agente só escuta na
+própria máquina e sai por túnel, então as portas 80 e 443 estão livres. O
+vigia de segurança do agente vai avisar de porta
+nova (80 e 443 aceitas no firewall e com programa ouvindo): é esperado, e
+quem instalou roda `--aceitar` nele. O limite de processador ficou como
+receita no README ("VPS dividida com outro trabalho pesado"), com
+`cpu_shares` num `docker-compose.override.yml`, que o `docker compose` lê
+sozinho: sem mudar o template congelado, e sem efeito em quem não usa.
+
+**Testado:** o `./build.sh` com ShellCheck nos três artefatos, e a
+`lib/oracle.sh` num teste local com um `rules.v4` igual ao da Oracle e um
+`iptables` de mentira (24 conferências: ordem das regras, idempotência,
+recusa do `iptables-restore`, porta em lista, 8080 que não conta, as
+arquiteturas, o `--resolve` com e sem NAT). **Não testado:** nada disto numa
+VPS ARM nem na Oracle. Quem testa de verdade é a Bruna, pelo passo a passo
+em `docs/oracle/README.md`, e o retorno dela vira correção.
 
 ## Swap
 
@@ -1632,6 +1703,7 @@ Estas foram verificadas. Não mudar sem checar a fonte de novo.
     lib/docker_instalar.sh  instalação do Docker             base
     lib/traefik_instalar.sh instalação do Traefik            base
     lib/portainer.sh        instalação do Portainer          base
+    lib/oracle.sh           portas 80 e 443 na Oracle Cloud   base
     lib/base_atualizar.sh   modo de atualização da base      base
     lib/base_main.sh        orquestrador da base             base
 
@@ -1650,6 +1722,8 @@ Estas foram verificadas. Não mudar sem checar a fonte de novo.
                             e as telas dos três (não publicado)
     docs/ensaio/            telas do ensaio do teste final de 2026-11-12,
                             sem senha e sem o endereço de teste
+    docs/oracle/            passo a passo da instalação na VPS ARM da
+                            Oracle, para quem testa e manda o retorno
     rotinas/vigia-de-versoes.md
                             prompt da rotina semanal de versões
     .github/workflows/teste-instalador.yml

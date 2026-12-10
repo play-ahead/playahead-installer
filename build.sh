@@ -120,6 +120,7 @@ PA_LIBS_base=(
 	traefik
 	traefik_instalar
 	cenario
+	oracle
 	portainer
 	base_atualizar
 	base_main

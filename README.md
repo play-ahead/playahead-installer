@@ -40,7 +40,8 @@ O instalador do Mautic 7 sobe a stack completa e pronta para produção: Mautic 
 
 ## Requisitos
 
-- VPS com Ubuntu 22.04 ou 24.04, arquitetura x86_64
+- VPS com Ubuntu 22.04 ou 24.04, arquitetura x86_64 ou ARM de 64 bits
+  (aarch64). O suporte a ARM é novo: ver "Oracle Cloud e ARM"
 - Acesso root ou sudo
 - 2 GB de RAM no mínimo (4 GB recomendado)
 - Um domínio ou subdomínio apontando para o IP da VPS
@@ -280,6 +281,66 @@ situação: ele avisa em vez de bloquear.
 Só confira uma coisa no painel do Cloudflare: o modo de SSL precisa estar em
 **Full (strict)**. Em modo Flexible o Mautic entra em laço de redirecionamento e
 não abre.
+
+## Oracle Cloud e ARM
+
+Desde a versão 0.1.1 o instalador aceita VPS ARM de 64 bits, como as
+instâncias Ampere da Oracle Cloud. As imagens do Docker que ele instala
+(Traefik, Portainer, MariaDB e Mautic) existem para ARM, e o Docker escolhe
+a certa sozinho. O suporte ainda não passou pelo teste completo numa VPS ARM,
+e o script avisa isso na tela.
+
+Na Oracle Cloud as portas 80 e 443 vêm fechadas em dois lugares, e o
+certificado SSL só sai com as duas abertas nos dois:
+
+1. **No firewall do Ubuntu da Oracle.** A base reconhece a VPS da Oracle e
+   libera só a 80 e a 443, de forma permanente, em
+   `/etc/iptables/rules.v4`. A cópia de antes fica ao lado, com o final
+   `.antes-playahead`.
+2. **Na lista de segurança da rede, no painel da Oracle.** Isso fica fora da
+   VPS, e o script não consegue fazer. Ele mostra o passo a passo antes de
+   perguntar se pode começar, e de novo no fim:
+   Compute > Instances > a sua VPS > a Subnet > Security Lists >
+   Default Security List > Add Ingress Rules, com Source CIDR `0.0.0.0/0`,
+   protocolo TCP e Destination Port Range `80,443`.
+
+Abra só essas duas. O Mautic, o banco e o Portainer não publicam porta
+nenhuma: tudo entra pelo Traefik.
+
+## VPS dividida com outro trabalho pesado
+
+Numa VPS que também faz outra coisa pesada, como renderizar vídeo, dá para
+dizer ao sistema que o Mautic tem prioridade menor quando os dois disputam o
+processador. Crie este arquivo:
+
+    /opt/playahead/mautic/docker-compose.override.yml
+
+com:
+
+    services:
+      mariadb:
+        cpu_shares: 256
+      mautic_web:
+        cpu_shares: 256
+      mautic_cron:
+        cpu_shares: 256
+      mautic_worker:
+        cpu_shares: 256
+
+E aplique:
+
+    cd /opt/playahead/mautic
+    docker compose up -d
+
+O padrão do Docker é 1024. Com 256, o Mautic usa o processador inteiro
+quando a máquina está parada e cede quando o outro trabalho precisa. Para um
+teto fixo, em vez de prioridade, troque `cpu_shares: 256` por `cpus: "1.0"`
+(no máximo um núcleo por serviço).
+
+O `docker compose` lê esse arquivo sozinho, junto com o `docker-compose.yml`,
+e o instalador não mexe nele, nem ao atualizar. Faça logo depois de instalar:
+o `up -d` recria os containers, e temas e plugins enviados pelo painel moram
+dentro deles. Isto não foi medido numa VPS de verdade.
 
 ## Memória
 

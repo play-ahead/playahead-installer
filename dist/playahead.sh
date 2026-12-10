@@ -15,8 +15,8 @@
 # Menu de instaladores
 # https://playahead.com.br
 #
-# Versão: 0.1.0
-# Build:  2026-11-19T11:50:17Z
+# Versão: 0.1.1
+# Build:  2026-12-10T18:16:25Z
 # Fonte:  https://github.com/play-ahead/playahead-installer
 #
 # Licença MIT. Consulte o arquivo LICENSE.
@@ -1480,8 +1480,8 @@ ui_mascarar() {
 # carrega dentro, que chega pelo menu_registrar.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
-PA_BUILD="2026-11-19T11:50:17Z"
+PA_VERSAO="0.1.1"
+PA_BUILD="2026-12-10T18:16:25Z"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 PA_FERRAMENTA="Menu de instaladores"
 
@@ -2015,8 +2015,8 @@ menu_conteudo_base() {
 # Base: Docker, Traefik e Portainer
 # https://playahead.com.br
 #
-# Versão: 0.1.0
-# Build:  2026-11-19T11:50:17Z
+# Versão: 0.1.1
+# Build:  2026-12-10T18:16:25Z
 # Fonte:  https://github.com/play-ahead/playahead-installer
 #
 # Licença MIT. Consulte o arquivo LICENSE.
@@ -3599,18 +3599,61 @@ checks_root() {
 # Arquitetura
 # ------------------------------------------------------------
 
+# ARM de 64 bits entrou na 0.1.1, para a VPS Ampere grátis da Oracle
+# Cloud. Conferido no Docker Hub em 2026-12-10: as quatro imagens
+# fixadas (Traefik, Portainer, MariaDB e Mautic) publicam arm64, e o
+# repositório do Docker para Ubuntu também. Nada mais no instalador
+# depende da arquitetura: o repositório do apt sai do
+# `dpkg --print-architecture`, e o Docker escolhe a imagem certa.
+#
+# O aviso fica até uma instalação ARM passar de ponta a ponta. ARM de
+# 32 bits continua de fora: o MariaDB e o Mautic não publicam imagem
+# para ele.
 checks_arquitetura() {
 	local arq
 	arq="$(uname -m)"
 
-	if [[ "$arq" != "x86_64" ]]; then
-		ui_fatal \
-			"Arquitetura ${arq} não é suportada." \
-			"O instalador foi testado apenas em x86_64 (amd64)." \
-			"VPS ARM, como as instâncias Ampere, ficam de fora por ora."
-	fi
+	case "$arq" in
+		x86_64)
+			ui_ok "Arquitetura x86_64"
+			;;
+		aarch64 | arm64)
+			ui_ok "Arquitetura ${arq} (ARM de 64 bits)"
+			ui_aviso "O suporte a ARM é novo e ainda não passou pelo teste completo."
+			ui_detalhe "Se algo travar, anote a etapa e a mensagem da tela e avise"
+			ui_detalhe "a Play Ahead: é assim que ele fica testado."
+			;;
+		*)
+			ui_fatal \
+				"Arquitetura ${arq} não é suportada." \
+				"O instalador roda em x86_64 (amd64) e em ARM de 64 bits" \
+				"(aarch64). As imagens do Mautic e do MariaDB não existem" \
+				"para outras arquiteturas."
+			;;
+	esac
+}
 
-	ui_ok "Arquitetura x86_64"
+# ------------------------------------------------------------
+# Oracle Cloud
+# ------------------------------------------------------------
+
+# checks_oracle
+#
+# Verdadeiro numa VPS da Oracle Cloud. É o mesmo sinal que o
+# cloud-init usa para reconhecer a Oracle: a etiqueta do chassi,
+# lida em /sys sem precisar de pacote nenhum. Como segunda prova,
+# a cadeia InstanceServices, que só o firewall que vem nas imagens
+# Ubuntu da Oracle tem.
+#
+# A Oracle importa por dois motivos, os dois sobre as portas 80 e
+# 443: a lista de segurança da rede, no painel, vem fechada, e a
+# imagem Ubuntu dela traz um firewall que recusa tudo que não é SSH.
+checks_oracle() {
+	local etiqueta=""
+	etiqueta="$(cat /sys/class/dmi/id/chassis_asset_tag 2>/dev/null)" || true
+	[[ "$etiqueta" == "OracleCloud.com" ]] && return 0
+
+	grep -qs -- 'InstanceServices' /etc/iptables/rules.v4
 }
 
 # ------------------------------------------------------------
@@ -3839,6 +3882,62 @@ checks_ip_privado() {
 		169.254.*) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# checks_atras_de_nat
+#
+# Verdadeiro quando o IP com que esta máquina sai para a internet é
+# privado, ou seja, o IP público não está em nenhuma placa de rede
+# dela. É o caso da Oracle Cloud, e também o da máquina do GitHub
+# que roda o teste fixo.
+checks_atras_de_nat() {
+	local ip
+	ip="$(ip -4 route get 1.1.1.1 2>/dev/null |
+		awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')" || true
+
+	[[ -z "$ip" ]] || checks_ip_privado "$ip"
+}
+
+# checks_alvo_local <dominio>
+#
+# Para onde as conferências do fim mandam o pedido ao próprio
+# domínio: o próprio domínio, ou 127.0.0.1 quando a máquina está
+# atrás de NAT.
+#
+# Numa VPS com o IP público na placa de rede, como as da
+# DigitalOcean, o pedido ao próprio domínio já não sai da máquina
+# (`ip route get` dá `local`). Atrás de NAT ele sairia pela internet
+# e teria de voltar pela mesma VPS, e não foi confirmado que a Oracle
+# faz essa volta. Sem ela, toda instalação na Oracle terminaria com
+# um falso "o domínio não abre". Mandar para 127.0.0.1 mantém a
+# conferência igual à da DigitalOcean: o Traefik roteia pelo nome do
+# domínio, e o certificado é conferido contra ele.
+checks_alvo_local() {
+	if checks_atras_de_nat; then
+		printf '127.0.0.1\n'
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+# checks_curl_daqui <dominio> [argumentos do curl...]
+#
+# curl ao próprio domínio, com o pedido indo para checks_alvo_local.
+# O --resolve troca só o endereço: o nome que vai no pedido e no
+# certificado continua sendo o domínio.
+checks_curl_daqui() {
+	local dominio="$1"
+	shift
+
+	local alvo
+	alvo="$(checks_alvo_local "$dominio")"
+
+	local -a resolver=()
+	if [[ "$alvo" != "$dominio" ]]; then
+		resolver=(--resolve "${dominio}:443:${alvo}" --resolve "${dominio}:80:${alvo}")
+	fi
+
+	curl "${resolver[@]}" "$@"
 }
 
 # ------------------------------------------------------------
@@ -5700,7 +5799,7 @@ traefik_container_em_uso() {
 	traefik_listar_containers | head -n 1
 }
 
-# traefik_certificado_valido <url>
+# traefik_certificado_valido <dominio> <url>
 #
 # Verdadeiro quando o certificado servido para a URL é aceito sem
 # -k. Medido em 2026-10-22: com o Let's Encrypt falhando, o Traefik
@@ -5710,8 +5809,11 @@ traefik_container_em_uso() {
 # O %{ssl_verify_result} não serve no lugar disto: no curl 8.5.0
 # do Ubuntu 24.04, junto com -k, ele devolve 20 até para um
 # certificado válido.
+#
+# O pedido vai por checks_curl_daqui, que numa VPS atrás de NAT (a
+# Oracle) o manda para esta própria máquina.
 traefik_certificado_valido() {
-	curl -sS -o /dev/null --max-time 15 "$1" >/dev/null 2>&1
+	checks_curl_daqui "$1" -sS -o /dev/null --max-time 15 "$2" >/dev/null 2>&1
 }
 
 # traefik_conferir_certificado <dominio> <url>
@@ -5737,12 +5839,12 @@ traefik_conferir_certificado() {
 	fi
 
 	if ui_aguardar_ate "Conferindo o certificado de ${dominio}" 120 \
-		traefik_certificado_valido "$url"; then
+		traefik_certificado_valido "$dominio" "$url"; then
 		return 0
 	fi
 
 	local emissor
-	emissor="$(openssl s_client -connect "${dominio}:443" -servername "$dominio" \
+	emissor="$(openssl s_client -connect "$(checks_alvo_local "$dominio"):443" -servername "$dominio" \
 		</dev/null 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null)" || true
 
 	ui_aviso "O site abre, mas o certificado não é válido."
@@ -5751,6 +5853,15 @@ traefik_conferir_certificado() {
 	ui_detalhe "ser o Let's Encrypt que não conseguiu emitir: DNS recém"
 	ui_detalhe "apontado, porta 80 fechada no firewall do provedor, ou"
 	ui_detalhe "limite de emissões do Let's Encrypt."
+	if checks_oracle; then
+		# Na Oracle a lista de segurança da rede vem fechada, e
+		# nada aqui de dentro consegue abri-la nem enxergá-la.
+		ui_vazio
+		ui_info "Esta VPS é da Oracle Cloud. Confira no painel da Oracle se"
+		ui_info "as portas 80 e 443 estão abertas na lista de segurança"
+		ui_info "(Security List) da rede da VPS. O base.sh mostra o passo a"
+		ui_info "passo no fim da instalação."
+	fi
 	traefik_mostrar_log_acme "$dominio"
 	return 1
 }
@@ -6086,6 +6197,275 @@ cenario_faltando() {
 	local texto
 	texto="$(printf '%s, ' "${faltando[@]}")"
 	printf '%s\n' "${texto%, }"
+}
+
+# ============================================================
+# lib/oracle.sh
+# ============================================================
+
+# shellcheck shell=bash
+#
+# ============================================================
+# lib/oracle.sh
+# As portas 80 e 443 numa VPS da Oracle Cloud.
+#
+# Depende de lib/ui.sh e de lib/checks.sh (checks_oracle).
+#
+# Entrou na 0.1.1, para a VPS ARM grátis da Oracle. Lá as portas
+# 80 e 443 ficam fechadas em dois lugares, e o certificado SSL só
+# sai com as duas abertas nos dois:
+#
+# 1. A lista de segurança da rede (Security List), no painel da
+#    Oracle. Ela fica fora da VPS: nada aqui de dentro consegue
+#    abri-la, nem saber se está aberta. O script mostra o passo a
+#    passo, antes de perguntar se pode começar e de novo no fim.
+#
+# 2. O firewall que vem na imagem Ubuntu da Oracle: regras de
+#    iptables em /etc/iptables/rules.v4, carregadas no boot pelo
+#    netfilter-persistent, que recusam tudo que não é SSH. A base
+#    acrescenta duas regras, uma para a 80 e outra para a 443, antes
+#    da que recusa, no arquivo e na tabela em uso. Nada mais é
+#    aberto, e nada que já estava lá é tirado.
+#
+# Uma observação, para ninguém procurar no lugar errado: as portas
+# que o Docker publica (as do Traefik) passam pela cadeia FORWARD, e
+# não pela INPUT, e o Docker põe as regras dele na frente do REJECT
+# da Oracle. Então o item 2 sozinho não costuma ser o que bloqueia.
+# Ele é feito mesmo assim porque é o que a Oracle documenta, porque
+# não depende da ordem em que o Docker e o firewall sobem, e porque
+# deixa o firewall dizendo a verdade sobre o que está aberto (o
+# vigia de segurança do agente de vídeo lê a cadeia INPUT).
+#
+# Por que não `netfilter-persistent save`: ele grava a tabela
+# inteira, inclusive as regras que o Docker cria, com o IP de cada
+# container. No boot seguinte elas voltariam antes do Docker, velhas.
+# Por isso o arquivo é editado direto, só com as duas linhas.
+# ============================================================
+
+# 1 quando esta VPS é da Oracle. Preenchida por oracle_detectar.
+PA_ORACLE=0
+
+# Arquivos do netfilter-persistent e o comando de cada um.
+PA_ORACLE_REGRAS_V4="/etc/iptables/rules.v4"
+PA_ORACLE_REGRAS_V6="/etc/iptables/rules.v6"
+
+# Sufixo da cópia do arquivo de regras de antes da mudança.
+PA_ORACLE_SUFIXO_COPIA=".antes-playahead"
+
+# oracle_detectar
+#
+# Etapa 2 da base. Só lê, e diz na tela o que vai ser feito.
+oracle_detectar() {
+	checks_oracle || return 0
+	PA_ORACLE=1
+
+	ui_ok "VPS da Oracle Cloud"
+
+	if oracle_firewall_precisa; then
+		ui_detalhe "O firewall do Ubuntu da Oracle fecha as portas 80 e 443."
+		ui_detalhe "A base vai liberar só essas duas, de forma permanente."
+	else
+		ui_detalhe "O firewall do Ubuntu já deixa passar as portas 80 e 443."
+	fi
+	ui_detalhe "A lista de segurança do painel da Oracle é com você: o"
+	ui_detalhe "passo a passo aparece antes da pergunta para começar."
+}
+
+# oracle_porta_aceita <arquivo> <porta>
+#
+# Verdadeiro quando o arquivo de regras já tem uma regra da cadeia
+# INPUT aceitando a porta, sozinha (--dport 80) ou numa lista
+# (--dports 22,80,443).
+oracle_porta_aceita() {
+	local arquivo="$1" porta="$2"
+
+	grep -qE -- "^-A INPUT .*--dports? ([0-9:,]+,)?${porta}(,[0-9:,]+)?( .*)? -j ACCEPT" "$arquivo"
+}
+
+# oracle_arquivo_recusa <arquivo>
+#
+# Verdadeiro quando o arquivo tem uma regra na cadeia INPUT que
+# recusa ou descarta o que sobrou. Sem ela não há o que liberar.
+oracle_arquivo_recusa() {
+	grep -qE -- '^-A INPUT .*-j (REJECT|DROP)' "$1"
+}
+
+# oracle_arquivo_precisa <arquivo>
+oracle_arquivo_precisa() {
+	local arquivo="$1"
+
+	[[ -f "$arquivo" ]] || return 1
+	oracle_arquivo_recusa "$arquivo" || return 1
+
+	! oracle_porta_aceita "$arquivo" 80 || ! oracle_porta_aceita "$arquivo" 443
+}
+
+# oracle_firewall_precisa
+oracle_firewall_precisa() {
+	oracle_arquivo_precisa "$PA_ORACLE_REGRAS_V4" ||
+		oracle_arquivo_precisa "$PA_ORACLE_REGRAS_V6"
+}
+
+# oracle_regra <porta>
+#
+# A regra no mesmo formato das que a imagem da Oracle traz para o
+# SSH. Sem o "-A INPUT" da frente, para servir ao arquivo e ao
+# comando.
+oracle_regra() {
+	printf '%s\n' "-p tcp -m state --state NEW -m tcp --dport $1 -j ACCEPT"
+}
+
+# oracle_liberar_portas
+#
+# Etapa 5 da base, antes do Docker. Avisa em vez de parar: a base
+# segue útil sem isso, e a causa mais comum de certificado que não
+# sai é a lista de segurança, que fica fora daqui de qualquer jeito.
+oracle_liberar_portas() {
+	[[ "$PA_ORACLE" -eq 1 ]] || return 0
+
+	if ! oracle_firewall_precisa; then
+		ui_ok "Firewall do Ubuntu já deixa passar as portas 80 e 443"
+		return 0
+	fi
+
+	ui_passo "Liberando as portas 80 e 443 no firewall do Ubuntu"
+
+	local falhou=0
+	oracle_liberar_arquivo "$PA_ORACLE_REGRAS_V4" iptables || falhou=1
+	oracle_liberar_arquivo "$PA_ORACLE_REGRAS_V6" ip6tables || falhou=1
+
+	if [[ "$falhou" -eq 1 ]]; then
+		ui_aviso "Não consegui liberar as portas 80 e 443 no firewall do Ubuntu."
+		ui_detalhe "Para fazer à mão: abra ${PA_ORACLE_REGRAS_V4} e acrescente"
+		ui_detalhe "estas duas linhas logo antes da primeira que tem REJECT:"
+		ui_comando "-A INPUT $(oracle_regra 80)"
+		ui_comando "-A INPUT $(oracle_regra 443)"
+		ui_detalhe "Depois: sudo iptables-restore < ${PA_ORACLE_REGRAS_V4}"
+		ui_detalhe "e: sudo systemctl restart docker"
+		return 0
+	fi
+
+	ui_ok "Portas 80 e 443 liberadas no firewall do Ubuntu"
+	ui_detalhe "Só essas duas. A regra fica em ${PA_ORACLE_REGRAS_V4} e vale"
+	ui_detalhe "depois de reiniciar. A cópia de antes ficou ao lado, com o"
+	ui_detalhe "final ${PA_ORACLE_SUFIXO_COPIA}."
+}
+
+# oracle_liberar_arquivo <arquivo> <iptables|ip6tables>
+#
+# Acrescenta as regras que faltam antes da primeira que recusa, no
+# arquivo e na tabela em uso. Idempotente: porta já aceita não ganha
+# outra regra, nem no arquivo, nem na tabela.
+oracle_liberar_arquivo() {
+	local arquivo="$1" comando="$2"
+
+	oracle_arquivo_precisa "$arquivo" || return 0
+
+	if ! command -v "$comando" >/dev/null 2>&1 ||
+		! command -v "${comando}-restore" >/dev/null 2>&1; then
+		ui_detalhe "${comando} não encontrado; ${arquivo} ficou como estava."
+		return 1
+	fi
+
+	local -a portas=()
+	local porta
+	for porta in 80 443; do
+		oracle_porta_aceita "$arquivo" "$porta" || portas+=("$porta")
+	done
+
+	# A cópia de antes é feita uma vez só: rodar de novo não pode
+	# trocar a cópia original por uma já alterada.
+	local copia="${arquivo}${PA_ORACLE_SUFIXO_COPIA}"
+	if [[ ! -e "$copia" ]]; then
+		cp -p -- "$arquivo" "$copia" || return 1
+	fi
+
+	# O arquivo novo nasce na mesma pasta, para a troca ser um
+	# rename, e só substitui o antigo depois de o próprio iptables
+	# dizer que ele é válido.
+	local novo
+	novo="$(mktemp "${arquivo}.XXXXXX")" || return 1
+
+	local linhas=""
+	for porta in "${portas[@]}"; do
+		linhas+="-A INPUT $(oracle_regra "$porta")"$'\n'
+	done
+
+	# Por ENVIRON, e não por -v: o -v interpreta barra invertida e
+	# não garante quebra de linha no valor em todo awk.
+	PA_ORACLE_LINHAS="$linhas" awk '
+		!feito && /^-A INPUT .*-j (REJECT|DROP)/ { printf "%s", ENVIRON["PA_ORACLE_LINHAS"]; feito = 1 }
+		{ print }
+	' "$arquivo" >"$novo"
+
+	if ! "${comando}-restore" --test <"$novo" >/dev/null 2>&1; then
+		rm -f -- "$novo"
+		ui_detalhe "O ${comando} recusou o arquivo novo; ${arquivo} ficou como estava."
+		return 1
+	fi
+
+	chmod --reference="$arquivo" -- "$novo" 2>/dev/null || chmod 644 -- "$novo"
+	chown --reference="$arquivo" -- "$novo" 2>/dev/null || true
+	mv -f -- "$novo" "$arquivo" || {
+		rm -f -- "$novo"
+		return 1
+	}
+
+	# Agora a tabela em uso, para valer já, sem reiniciar.
+	for porta in "${portas[@]}"; do
+		oracle_aplicar_agora "$comando" "$porta" || return 1
+	done
+}
+
+# oracle_aplicar_agora <iptables|ip6tables> <porta>
+#
+# Insere a regra logo antes da primeira que recusa, na tabela em uso.
+# Sem regra que recusa na tabela em uso, não há o que fazer agora:
+# o arquivo já foi corrigido para o próximo boot.
+oracle_aplicar_agora() {
+	local comando="$1" porta="$2"
+	local -a regra
+	read -ra regra <<<"$(oracle_regra "$porta")"
+
+	"$comando" -C INPUT "${regra[@]}" >/dev/null 2>&1 && return 0
+
+	# A primeira linha do -S é a política (-P INPUT ACCEPT); as
+	# outras são as regras, na ordem, e a de número N vai na linha
+	# N+1.
+	local posicao
+	posicao="$("$comando" -S INPUT 2>/dev/null |
+		awk 'NR > 1 && /-j (REJECT|DROP)/ { print NR - 1; exit }')" || true
+
+	[[ -n "$posicao" ]] || return 0
+
+	"$comando" -I INPUT "$posicao" "${regra[@]}"
+}
+
+# oracle_passo_a_passo
+#
+# O que a pessoa precisa fazer no painel da Oracle. Os nomes dos
+# menus estão em inglês, como o painel mostra por padrão.
+oracle_passo_a_passo() {
+	[[ "$PA_ORACLE" -eq 1 ]] || return 0
+
+	ui_vazio
+	ui_aviso "No painel da Oracle, as portas 80 e 443 precisam estar abertas."
+	ui_detalhe "Sem isso o certificado SSL não sai. Daqui de dentro da VPS"
+	ui_detalhe "não dá para abrir, nem para saber se já estão abertas."
+	ui_vazio
+	ui_info "1. Entre em cloud.oracle.com e abra Compute > Instances."
+	ui_info "2. Clique nesta VPS. Na aba Networking (ou na parte Primary"
+	ui_info "   VNIC), clique no nome da Subnet."
+	ui_info "3. Na Subnet, abra Security (ou Security Lists) e clique na"
+	ui_info "   Default Security List."
+	ui_info "4. Clique em Add Ingress Rules e preencha:"
+	ui_detalhe "Source CIDR:             0.0.0.0/0"
+	ui_detalhe "IP Protocol:             TCP"
+	ui_detalhe "Destination Port Range:  80,443"
+	ui_info "5. Clique em Add Ingress Rules para salvar."
+	ui_vazio
+	ui_detalhe "Abra só a 80 e a 443. Se a VPS usa um Network Security"
+	ui_detalhe "Group, a mesma regra vai nele. Se já estão abertas, siga."
 }
 
 # ============================================================
@@ -6470,7 +6850,7 @@ portainer_verificar_roteamento() {
 
 	for _tentativa in $(seq 1 12); do
 		medida="$(
-			curl -skL --max-redirs 10 --max-time 15 -o /dev/null \
+			checks_curl_daqui "$dominio" -skL --max-redirs 10 --max-time 15 -o /dev/null \
 				-w '%{http_code}|%{url_effective}' \
 				"https://${dominio}/" 2>/dev/null
 		)" || true
@@ -7251,8 +7631,8 @@ base_atualizar() {
 # versiona por conta própria, e a tag leva o prefixo do nome.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
-PA_BUILD="2026-11-19T11:50:17Z"
+PA_VERSAO="0.1.1"
+PA_BUILD="2026-12-10T18:16:25Z"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 PA_FERRAMENTA="Base: Docker, Traefik e Portainer"
 
@@ -7659,7 +8039,20 @@ base_confirmar() {
 		itens+=("Portainer" "não instalar" informado)
 	fi
 
+	if [[ "$PA_ORACLE" -eq 1 ]]; then
+		if oracle_firewall_precisa; then
+			itens+=("Firewall do Ubuntu" "liberar só as portas 80 e 443" detectado)
+		else
+			itens+=("Firewall do Ubuntu" "80 e 443 já liberadas" detectado)
+		fi
+		itens+=("Painel da Oracle" "abrir 80 e 443, logo abaixo" detectado)
+	fi
+
 	ui_resumo "Confira antes de começar" "${itens[@]}"
+
+	# Fica entre o resumo e a pergunta, para estar na tela na hora de
+	# responder: sem a lista de segurança aberta, o SSL não sai.
+	oracle_passo_a_passo
 	ui_confirmar_resumo
 }
 
@@ -7672,6 +8065,7 @@ base_instalar() {
 	ui_etapa "Preparando a máquina"
 
 	sistema_criar_swap "$PA_NO_SWAP"
+	oracle_liberar_portas
 	docker_garantir
 
 	if [[ "$PA_TEM_TRAEFIK" -eq 1 ]]; then
@@ -7702,6 +8096,10 @@ base_bloco_final() {
 	fi
 
 	portainer_bloco_final
+
+	# Repetido aqui porque o de antes já rolou para fora da tela, e
+	# é a causa mais provável de o SSL não sair na Oracle.
+	oracle_passo_a_passo
 
 	ui_vazio
 	if [[ "${PA_PELO_MENU:-0}" == "1" ]]; then
@@ -7753,6 +8151,7 @@ main() {
 
 	checks_sistema
 	base_detectar
+	oracle_detectar
 	base_perguntar
 	base_validar
 	base_confirmar
@@ -7782,7 +8181,7 @@ main "$@"
 PA_FIM_DO_INSTALADOR_BASE
 }
 
-menu_registrar "base.sh" "0.1.0" \
+menu_registrar "base.sh" "0.1.1" \
 	"Base" \
 	"Docker, Traefik e Portainer. Uma vez por VPS." \
 	"infraestrutura" \
@@ -7808,8 +8207,8 @@ menu_conteudo_mautic7() {
 # Mautic 7 em Docker
 # https://playahead.com.br
 #
-# Versão: 0.1.0
-# Build:  2026-11-12T15:37:13Z
+# Versão: 0.1.1
+# Build:  2026-12-10T18:15:12Z
 # Fonte:  https://github.com/play-ahead/playahead-installer
 #
 # Licença MIT. Consulte o arquivo LICENSE.
@@ -9392,18 +9791,61 @@ checks_root() {
 # Arquitetura
 # ------------------------------------------------------------
 
+# ARM de 64 bits entrou na 0.1.1, para a VPS Ampere grátis da Oracle
+# Cloud. Conferido no Docker Hub em 2026-12-10: as quatro imagens
+# fixadas (Traefik, Portainer, MariaDB e Mautic) publicam arm64, e o
+# repositório do Docker para Ubuntu também. Nada mais no instalador
+# depende da arquitetura: o repositório do apt sai do
+# `dpkg --print-architecture`, e o Docker escolhe a imagem certa.
+#
+# O aviso fica até uma instalação ARM passar de ponta a ponta. ARM de
+# 32 bits continua de fora: o MariaDB e o Mautic não publicam imagem
+# para ele.
 checks_arquitetura() {
 	local arq
 	arq="$(uname -m)"
 
-	if [[ "$arq" != "x86_64" ]]; then
-		ui_fatal \
-			"Arquitetura ${arq} não é suportada." \
-			"O instalador foi testado apenas em x86_64 (amd64)." \
-			"VPS ARM, como as instâncias Ampere, ficam de fora por ora."
-	fi
+	case "$arq" in
+		x86_64)
+			ui_ok "Arquitetura x86_64"
+			;;
+		aarch64 | arm64)
+			ui_ok "Arquitetura ${arq} (ARM de 64 bits)"
+			ui_aviso "O suporte a ARM é novo e ainda não passou pelo teste completo."
+			ui_detalhe "Se algo travar, anote a etapa e a mensagem da tela e avise"
+			ui_detalhe "a Play Ahead: é assim que ele fica testado."
+			;;
+		*)
+			ui_fatal \
+				"Arquitetura ${arq} não é suportada." \
+				"O instalador roda em x86_64 (amd64) e em ARM de 64 bits" \
+				"(aarch64). As imagens do Mautic e do MariaDB não existem" \
+				"para outras arquiteturas."
+			;;
+	esac
+}
 
-	ui_ok "Arquitetura x86_64"
+# ------------------------------------------------------------
+# Oracle Cloud
+# ------------------------------------------------------------
+
+# checks_oracle
+#
+# Verdadeiro numa VPS da Oracle Cloud. É o mesmo sinal que o
+# cloud-init usa para reconhecer a Oracle: a etiqueta do chassi,
+# lida em /sys sem precisar de pacote nenhum. Como segunda prova,
+# a cadeia InstanceServices, que só o firewall que vem nas imagens
+# Ubuntu da Oracle tem.
+#
+# A Oracle importa por dois motivos, os dois sobre as portas 80 e
+# 443: a lista de segurança da rede, no painel, vem fechada, e a
+# imagem Ubuntu dela traz um firewall que recusa tudo que não é SSH.
+checks_oracle() {
+	local etiqueta=""
+	etiqueta="$(cat /sys/class/dmi/id/chassis_asset_tag 2>/dev/null)" || true
+	[[ "$etiqueta" == "OracleCloud.com" ]] && return 0
+
+	grep -qs -- 'InstanceServices' /etc/iptables/rules.v4
 }
 
 # ------------------------------------------------------------
@@ -9632,6 +10074,62 @@ checks_ip_privado() {
 		169.254.*) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# checks_atras_de_nat
+#
+# Verdadeiro quando o IP com que esta máquina sai para a internet é
+# privado, ou seja, o IP público não está em nenhuma placa de rede
+# dela. É o caso da Oracle Cloud, e também o da máquina do GitHub
+# que roda o teste fixo.
+checks_atras_de_nat() {
+	local ip
+	ip="$(ip -4 route get 1.1.1.1 2>/dev/null |
+		awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')" || true
+
+	[[ -z "$ip" ]] || checks_ip_privado "$ip"
+}
+
+# checks_alvo_local <dominio>
+#
+# Para onde as conferências do fim mandam o pedido ao próprio
+# domínio: o próprio domínio, ou 127.0.0.1 quando a máquina está
+# atrás de NAT.
+#
+# Numa VPS com o IP público na placa de rede, como as da
+# DigitalOcean, o pedido ao próprio domínio já não sai da máquina
+# (`ip route get` dá `local`). Atrás de NAT ele sairia pela internet
+# e teria de voltar pela mesma VPS, e não foi confirmado que a Oracle
+# faz essa volta. Sem ela, toda instalação na Oracle terminaria com
+# um falso "o domínio não abre". Mandar para 127.0.0.1 mantém a
+# conferência igual à da DigitalOcean: o Traefik roteia pelo nome do
+# domínio, e o certificado é conferido contra ele.
+checks_alvo_local() {
+	if checks_atras_de_nat; then
+		printf '127.0.0.1\n'
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+# checks_curl_daqui <dominio> [argumentos do curl...]
+#
+# curl ao próprio domínio, com o pedido indo para checks_alvo_local.
+# O --resolve troca só o endereço: o nome que vai no pedido e no
+# certificado continua sendo o domínio.
+checks_curl_daqui() {
+	local dominio="$1"
+	shift
+
+	local alvo
+	alvo="$(checks_alvo_local "$dominio")"
+
+	local -a resolver=()
+	if [[ "$alvo" != "$dominio" ]]; then
+		resolver=(--resolve "${dominio}:443:${alvo}" --resolve "${dominio}:80:${alvo}")
+	fi
+
+	curl "${resolver[@]}" "$@"
 }
 
 # ------------------------------------------------------------
@@ -10704,7 +11202,7 @@ traefik_container_em_uso() {
 	traefik_listar_containers | head -n 1
 }
 
-# traefik_certificado_valido <url>
+# traefik_certificado_valido <dominio> <url>
 #
 # Verdadeiro quando o certificado servido para a URL é aceito sem
 # -k. Medido em 2026-10-22: com o Let's Encrypt falhando, o Traefik
@@ -10714,8 +11212,11 @@ traefik_container_em_uso() {
 # O %{ssl_verify_result} não serve no lugar disto: no curl 8.5.0
 # do Ubuntu 24.04, junto com -k, ele devolve 20 até para um
 # certificado válido.
+#
+# O pedido vai por checks_curl_daqui, que numa VPS atrás de NAT (a
+# Oracle) o manda para esta própria máquina.
 traefik_certificado_valido() {
-	curl -sS -o /dev/null --max-time 15 "$1" >/dev/null 2>&1
+	checks_curl_daqui "$1" -sS -o /dev/null --max-time 15 "$2" >/dev/null 2>&1
 }
 
 # traefik_conferir_certificado <dominio> <url>
@@ -10741,12 +11242,12 @@ traefik_conferir_certificado() {
 	fi
 
 	if ui_aguardar_ate "Conferindo o certificado de ${dominio}" 120 \
-		traefik_certificado_valido "$url"; then
+		traefik_certificado_valido "$dominio" "$url"; then
 		return 0
 	fi
 
 	local emissor
-	emissor="$(openssl s_client -connect "${dominio}:443" -servername "$dominio" \
+	emissor="$(openssl s_client -connect "$(checks_alvo_local "$dominio"):443" -servername "$dominio" \
 		</dev/null 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null)" || true
 
 	ui_aviso "O site abre, mas o certificado não é válido."
@@ -10755,6 +11256,15 @@ traefik_conferir_certificado() {
 	ui_detalhe "ser o Let's Encrypt que não conseguiu emitir: DNS recém"
 	ui_detalhe "apontado, porta 80 fechada no firewall do provedor, ou"
 	ui_detalhe "limite de emissões do Let's Encrypt."
+	if checks_oracle; then
+		# Na Oracle a lista de segurança da rede vem fechada, e
+		# nada aqui de dentro consegue abri-la nem enxergá-la.
+		ui_vazio
+		ui_info "Esta VPS é da Oracle Cloud. Confira no painel da Oracle se"
+		ui_info "as portas 80 e 443 estão abertas na lista de segurança"
+		ui_info "(Security List) da rede da VPS. O base.sh mostra o passo a"
+		ui_info "passo no fim da instalação."
+	fi
 	traefik_mostrar_log_acme "$dominio"
 	return 1
 }
@@ -12513,7 +13023,7 @@ mautic_conferir_cookie() {
 	local dominio="$1"
 	local cabecalhos=""
 
-	cabecalhos="$(curl -skI --max-time 20 "https://${dominio}/s/login" 2>/dev/null)" || true
+	cabecalhos="$(checks_curl_daqui "$dominio" -skI --max-time 20 "https://${dominio}/s/login" 2>/dev/null)" || true
 
 	# Sem cookie na resposta não há o que conferir.
 	grep -qi '^set-cookie:' <<<"$cabecalhos" || return 0
@@ -12575,7 +13085,7 @@ mautic_verificar_roteamento() {
 		# transforma um laço infinito em resposta: o curl para e
 		# sai com 47, e é assim que o laço fica detectável.
 		medida="$(
-			curl -skL --max-redirs 10 --max-time 20 \
+			checks_curl_daqui "$dominio" -skL --max-redirs 10 --max-time 20 \
 				-o "$corpo" \
 				-w '%{http_code}|%{url_effective}|%{num_redirects}' \
 				"https://${dominio}/" 2>/dev/null
@@ -13842,8 +14352,8 @@ mautic_atualizar() {
 # sinal de que não é um artefato publicado.
 # ------------------------------------------------------------
 
-PA_VERSAO="0.1.0"
-PA_BUILD="2026-11-12T15:37:13Z"
+PA_VERSAO="0.1.1"
+PA_BUILD="2026-12-10T18:15:12Z"
 PA_FONTE="https://github.com/play-ahead/playahead-installer"
 
 # Qual ferramenta este instalador instala.
@@ -15153,7 +15663,7 @@ main "$@"
 PA_FIM_DO_INSTALADOR_MAUTIC7
 }
 
-menu_registrar "mautic7.sh" "0.1.0" \
+menu_registrar "mautic7.sh" "0.1.1" \
 	"Mautic 7" \
 	"Precisa da base instalada." \
 	"marketing" \

@@ -1603,7 +1603,7 @@ mautic_conferir_cookie() {
 	local dominio="$1"
 	local cabecalhos=""
 
-	cabecalhos="$(curl -skI --max-time 20 "https://${dominio}/s/login" 2>/dev/null)" || true
+	cabecalhos="$(checks_curl_daqui "$dominio" -skI --max-time 20 "https://${dominio}/s/login" 2>/dev/null)" || true
 
 	# Sem cookie na resposta não há o que conferir.
 	grep -qi '^set-cookie:' <<<"$cabecalhos" || return 0
@@ -1665,7 +1665,7 @@ mautic_verificar_roteamento() {
 		# transforma um laço infinito em resposta: o curl para e
 		# sai com 47, e é assim que o laço fica detectável.
 		medida="$(
-			curl -skL --max-redirs 10 --max-time 20 \
+			checks_curl_daqui "$dominio" -skL --max-redirs 10 --max-time 20 \
 				-o "$corpo" \
 				-w '%{http_code}|%{url_effective}|%{num_redirects}' \
 				"https://${dominio}/" 2>/dev/null

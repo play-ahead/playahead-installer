@@ -471,7 +471,7 @@ traefik_container_em_uso() {
 	traefik_listar_containers | head -n 1
 }
 
-# traefik_certificado_valido <url>
+# traefik_certificado_valido <dominio> <url>
 #
 # Verdadeiro quando o certificado servido para a URL é aceito sem
 # -k. Medido em 2026-10-22: com o Let's Encrypt falhando, o Traefik
@@ -481,8 +481,11 @@ traefik_container_em_uso() {
 # O %{ssl_verify_result} não serve no lugar disto: no curl 8.5.0
 # do Ubuntu 24.04, junto com -k, ele devolve 20 até para um
 # certificado válido.
+#
+# O pedido vai por checks_curl_daqui, que numa VPS atrás de NAT (a
+# Oracle) o manda para esta própria máquina.
 traefik_certificado_valido() {
-	curl -sS -o /dev/null --max-time 15 "$1" >/dev/null 2>&1
+	checks_curl_daqui "$1" -sS -o /dev/null --max-time 15 "$2" >/dev/null 2>&1
 }
 
 # traefik_conferir_certificado <dominio> <url>
@@ -508,12 +511,12 @@ traefik_conferir_certificado() {
 	fi
 
 	if ui_aguardar_ate "Conferindo o certificado de ${dominio}" 120 \
-		traefik_certificado_valido "$url"; then
+		traefik_certificado_valido "$dominio" "$url"; then
 		return 0
 	fi
 
 	local emissor
-	emissor="$(openssl s_client -connect "${dominio}:443" -servername "$dominio" \
+	emissor="$(openssl s_client -connect "$(checks_alvo_local "$dominio"):443" -servername "$dominio" \
 		</dev/null 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null)" || true
 
 	ui_aviso "O site abre, mas o certificado não é válido."
@@ -522,6 +525,15 @@ traefik_conferir_certificado() {
 	ui_detalhe "ser o Let's Encrypt que não conseguiu emitir: DNS recém"
 	ui_detalhe "apontado, porta 80 fechada no firewall do provedor, ou"
 	ui_detalhe "limite de emissões do Let's Encrypt."
+	if checks_oracle; then
+		# Na Oracle a lista de segurança da rede vem fechada, e
+		# nada aqui de dentro consegue abri-la nem enxergá-la.
+		ui_vazio
+		ui_info "Esta VPS é da Oracle Cloud. Confira no painel da Oracle se"
+		ui_info "as portas 80 e 443 estão abertas na lista de segurança"
+		ui_info "(Security List) da rede da VPS. O base.sh mostra o passo a"
+		ui_info "passo no fim da instalação."
+	fi
 	traefik_mostrar_log_acme "$dominio"
 	return 1
 }
